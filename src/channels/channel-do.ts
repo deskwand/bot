@@ -205,6 +205,18 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * `error.message` plus the provider's numeric code, when it has one. The code
+ * is the only part of an upstream failure that is safe to log: iLink's `errmsg`
+ * can echo a token, a PIN or a spam ticket, so it never leaves the client.
+ */
+export function describeChannelError(error: unknown): string {
+  const message = errorMessage(error);
+  const code = error instanceof ILinkError ? error.code : undefined;
+  // `ret: 0` means success, so a zero code on a failure would read inverted.
+  return code === undefined || code === 0 ? message : `${message} code=${code}`;
+}
+
 /** The `{connectionId, generation}` payload every member poll carries. */
 function connectionPayload(
   payload: unknown,
@@ -1502,9 +1514,13 @@ export class ChannelDO extends Agent<Env> {
     await this.withMemberPollTransition(target.connectionId, async () => {
       if (!(await this.memberPollJobCurrent(schedule?.id))) return;
       const state = this.connections.read(target.connectionId);
+      // `needs_reset` records a delivery block; it is not a reason to stop
+      // listening. Receiving is what refreshes the context token, so gating on
+      // it turned an upstream send outage into a day of silence (2026-12-03).
+      // The block stays visible as `channel:error` / `lastErrorCode` until a
+      // drain succeeds; the heartbeat below resets the state word regardless.
       if (
         state?.status !== "active" || state.generation !== target.generation ||
-        state.pollStatus === "needs_reset" ||
         (state.memberId === OWNER_ID && !this.legacyPollRetired())
       ) return;
       if (this.lease.current() !== null) {
@@ -1611,7 +1627,7 @@ export class ChannelDO extends Agent<Env> {
           errorCode: channelErrorCode(error),
         });
         console.error(
-          `channel: member wechat poll failed: ${errorMessage(error)}`,
+          `channel: member wechat poll failed: ${describeChannelError(error)}`,
         );
         const backoffMs =
           this.memberWeChatBackoffMs.get(ref.connectionId) ??
@@ -2191,7 +2207,7 @@ export class ChannelDO extends Agent<Env> {
           event: "send_error",
           errorCode: code,
         });
-        console.error(`channel: member send failed: ${errorMessage(error)}`);
+        console.error(`channel: member send failed: ${describeChannelError(error)}`);
         await this.deferMemberFlush(queue, connectionId, generation, "send failed");
         return;
       }
@@ -2632,7 +2648,7 @@ export class ChannelDO extends Agent<Env> {
       event: "send_error",
       errorCode: code,
     });
-    console.error(`channel: wechat send failed: ${errorMessage(error)}`);
+    console.error(`channel: wechat send failed: ${describeChannelError(error)}`);
   }
 
   /** Selected channel's conversation; never falls back to the other channel. */
@@ -3206,7 +3222,7 @@ export class ChannelDO extends Agent<Env> {
             errorCode: channelErrorCode(error),
           });
           console.error(
-            `channel: wechat poll failed: ${errorMessage(error)}`,
+            `channel: wechat poll failed: ${describeChannelError(error)}`,
           );
           const backoffMs = this.weChatBackoffMs ?? timing.baseBackoffMs;
           await sleep(backoffMs);

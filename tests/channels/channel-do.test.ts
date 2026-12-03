@@ -1,6 +1,6 @@
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChannelDO } from "../../src/channels/channel-do";
+import { ChannelDO, describeChannelError } from "../../src/channels/channel-do";
 import {
   setChannelOverride,
   setWeChatCredentialsOverride,
@@ -897,5 +897,28 @@ describe("deferred member replies", () => {
         }
       ).retryMemberFlush({ connectionId: "no-such-connection", generation: 1 }),
     );
+  });
+});
+
+describe("channel error text", () => {
+  it("带上上游的数字错误码", () => {
+    expect(
+      describeChannelError(new ILinkError("WECHAT_ILINK_API_ERROR", 40001, 200)),
+    ).toBe("WECHAT_ILINK_API_ERROR code=40001");
+  });
+
+  it("把 0 当作没有错误码", () => {
+    expect(
+      describeChannelError(new ILinkError("WECHAT_ILINK_HTTP_503", 0, 503)),
+    ).toBe("WECHAT_ILINK_HTTP_503");
+  });
+
+  it("没有数字码时保持原文", () => {
+    expect(describeChannelError(new Error("boom"))).toBe("boom");
+    expect(
+      describeChannelError(
+        new ILinkError("WECHAT_ILINK_RESPONSE_INVALID", undefined, 200),
+      ),
+    ).toBe("WECHAT_ILINK_RESPONSE_INVALID");
   });
 });

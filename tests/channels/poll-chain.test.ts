@@ -167,6 +167,33 @@ describe("WeChat poll continuation", () => {
     });
   });
 
+  it("keeps its successor across a spent-out delivery block", async () => {
+    const cursors: string[] = [];
+    setILinkFetchOverride(async (_url, init) => {
+      cursors.push(JSON.parse(String(init?.body)).get_updates_buf);
+      return reply("cursor-blocked");
+    });
+    await withChain(async ({ hub, ref, polls, state }) => {
+      const errorKey = `channel:error:${ref.connectionId}`;
+      state.storage.sql.exec(
+        `UPDATE member_connections SET poll_status = 'needs_reset' WHERE id = ?`,
+        ref.connectionId,
+      );
+      await state.storage.put(errorKey, "SEND_EXHAUSTED");
+
+      await hub.alarm();
+
+      // 2026-12-03: the gate that answered `needs_reset` also skipped the
+      // re-arm, so this alarm left no successor, the channel stopped calling
+      // getUpdates, and the owner's next four messages were never fetched.
+      expect(cursors).toEqual([""]);
+      expect(await polls()).toHaveLength(1);
+      // A poll revives receiving but must not hide why delivery stopped: the
+      // durable marker is cleared by a successful drain, not by a fetch.
+      expect(await state.storage.get(errorKey)).toBe("SEND_EXHAUSTED");
+    });
+  });
+
   it("continues after a transient iLink failure", async () => {
     let requests = 0;
     setILinkFetchOverride(async () => ++requests === 1
