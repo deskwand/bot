@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.83
+
+- 升级到 pi 1.10.0 与 agents 0.34.0（chord / pi-ai / pi-codemode / pi-durable / pi-schema 五个包一起升，它们互相精确锁定版本）。
+- 模型目录重新生成：34 个供应商、1245 个模型（新增 194 个、移除 167 个），换了一批当天可用的模型 id。
+- 随之需要的适配：`r2-env` 的 flushDir 从 1.8 起必须实现（返回 notSupported）；测试辅助改为读 park 的 kind；codemode 提示词改成一行的 namespace 写法；模型目录生成器认识 `google-ai-ultra` 的工厂名。
+- pi-durable 1.8 起把任务与文档的 kind 存成纯文本并在打开时迁移，已部署的 Durable Object 会自动向前迁移。
+
 ## 0.1.82
 
 - 修「发送额度用尽后彻底收不到消息」：发送重试预算耗尽会写下 `poll_status = needs_reset`，而轮询闸门对这个状态直接提前返回，连「重新排下一轮」也一并跳过。结果是接收端停止工作，消息永远取不回来——只有人工重启才恢复。`needs_reset` 是投递状态，不是停止接收的理由：接收本身才会刷新发送所需的上下文令牌。现在只把它当作诊断保留在 `channel:error`（界面上的 `lastErrorCode`），成功排空后自动清除，接收与轮询链继续走。
