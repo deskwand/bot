@@ -191,7 +191,7 @@ func TestMergeReplacesModelRawJSON(t *testing.T) {
 	plan, err := Merge(base, domain.Change{
 		BaseFingerprint: base.Fingerprint,
 		Patch: domain.EditablePatch{
-			ButlerModel: rawModel(t, `{"provider":"anthropic","id":"claude-sonnet-4-5","thinking":{"effort":"low"}}`),
+			ButlerModel: rawModel(t, `{"provider":"anthropic","id":"claude-sonnet-4-6","thinking":{"effort":"low"}}`),
 		},
 	})
 	if err != nil {
@@ -212,7 +212,7 @@ func TestMergeReplacesModelRawJSON(t *testing.T) {
 	if err := json.Unmarshal(plan.ConfigJSON, &document); err != nil {
 		t.Fatal(err)
 	}
-	if document.Models.Butler.Provider != "anthropic" || document.Models.Butler.ID != "claude-sonnet-4-5" {
+	if document.Models.Butler.Provider != "anthropic" || document.Models.Butler.ID != "claude-sonnet-4-6" {
 		t.Fatalf("butler model = %#v", document.Models.Butler)
 	}
 	if document.Models.Butler.Thinking["effort"] != "low" {

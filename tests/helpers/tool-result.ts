@@ -8,7 +8,7 @@ import type { ToolExecutionResult, ToolPark } from "@earendil-works/pi-durable";
 export function toolResult(
   result: ToolExecutionResult | ToolPark,
 ): ToolExecutionResult {
-  if ("sleep" in result || "wait" in result) {
+  if (result.kind === "sleep" || result.kind === "wait") {
     throw new Error("tool call parked; this test expects a result");
   }
   return result;

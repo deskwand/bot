@@ -155,8 +155,18 @@ function findProviderFactory(
 /** Initialisms keep their uppercase spelling in pi-ai factory names. */
 const UPPERCASE_WORDS = new Set(["ai"]);
 
+/**
+ * Factories pi-ai spells off its own convention, keyed by provider id; the id
+ * alone cannot name them. `google-ai-ultra` writes its initialism `Ai`.
+ */
+const PROVIDER_FACTORY_NAMES: Record<string, string> = {
+  "google-ai-ultra": "googleAiUltraProvider",
+};
+
 /** Derives the exported factory name from a provider id, e.g. `opencode-go`. */
 function providerFactoryName(providerId: string): string {
+  const overridden = PROVIDER_FACTORY_NAMES[providerId];
+  if (overridden !== undefined) return overridden;
   const words = providerId.split("-");
   const camel = words
     .map((word, index) => {

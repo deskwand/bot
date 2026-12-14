@@ -305,6 +305,11 @@ export function createR2WorkspaceEnv(bucket: ArtifactStore, taskId: string): Exe
       return err(notSupported(path));
     },
 
+    async flushDir(path, context) {
+      void context;
+      return err(notSupported(path));
+    },
+
     async renameFile(sourcePath, destinationPath, context) {
       void destinationPath;
       void context;

@@ -270,11 +270,11 @@ describe("TaskDO codemode",()=>{
     await complete(stub);
     expect(seen).toBeDefined();
     // Prompt sections travel in `SystemMessage.sections`, not in `content`.
-    // The section emits `## <name>` then the description for every selected
-    // extension (all MCP tools are deferred, so only the namespace shows up).
+    // The section names every selected extension's namespace in one line,
+    // `- <name>: <description>` (all MCP tools are deferred, so only the
+    // namespace shows up).
     const section=codemodeSection(seen);
-    expect(section).toContain("## fixture");
-    expect(section).toContain("Fixture server");
+    expect(section).toContain("- fixture: Fixture server");
     const space=await runInDurableObject(stub,async instance=>[...namespacesOf(instance.registry.snapshot().installed())]);
     expect(space).toContainEqual(["fixture__echo",{name:"fixture",description:"Fixture server"}]);
   });
@@ -291,8 +291,7 @@ describe("TaskDO codemode",()=>{
     await complete(stub);
     expect(seen).toBeDefined();
     const section=codemodeSection(seen);
-    expect(section).toContain("## fixture");
-    expect(section).toContain("Fixture server");
+    expect(section).toContain("- fixture: Fixture server");
     expect(section).not.toContain("fixture__echo");
   });
   it("calls deferred MCP tools from scripts without loading them into the prompt",async()=>{

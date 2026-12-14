@@ -251,9 +251,12 @@ describe("modelReadiness", () => {
       try {
         const models = createModelsForEnv(env);
         expect(await modelReadiness(env, models, codexRef)).toBeUndefined();
-        // A subscription login must not become a substitute for a key.
+        // A subscription login must not become a substitute for a key. Any
+        // catalog model reaches the key check; the ids themselves move with
+        // pi-ai's releases.
+        const openaiId = models.getModels("openai")[0]!.id;
         expect(
-          await modelReadiness(env, models, { provider: "openai", id: "gpt-4" }),
+          await modelReadiness(env, models, { provider: "openai", id: openaiId }),
         ).toBe(
           "模型 openai 没有配置 key（MODEL_KEY_OPENAI），请在桌面端模型页填写",
         );

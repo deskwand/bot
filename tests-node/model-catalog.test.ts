@@ -39,10 +39,10 @@ describe("generated model catalog", () => {
     expect(first.id).toBe("workers-ai");
     expect(first.name).toBe("Cloudflare Workers AI（免费额度）");
     expect(first.keyless).toBe(true);
-    const glm = first.models.find((m) => m.id === "@cf/zai-org/glm-5.3-flash");
-    expect(glm?.api).toBe("openai-completions");
-    expect(glm?.input).toEqual(["text", "image"]);
+    // pi's Workers AI catalog moves with Cloudflare's releases, so the test
+    // names the shape of the mapping, not the models of the day.
     expect(first.models.every((m) => m.api === "openai-completions")).toBe(true);
+    expect(first.models.some((m) => m.input?.includes("image"))).toBe(true);
     expect(catalog.providers.slice(1).some((p) => p.keyless)).toBe(false);
   });
 

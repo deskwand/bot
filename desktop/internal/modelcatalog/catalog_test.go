@@ -164,7 +164,7 @@ func TestRequiredSecretNamesIsSortedAndUnique(t *testing.T) {
 
 func TestRequiredSecretNamesSkipsKeyless(t *testing.T) {
 	doc := validModelsDoc()
-	doc.Butler = RoleRef{Provider: "workers-ai", ID: "@cf/zai-org/glm-5.3-flash"}
+	doc.Butler = RoleRef{Provider: "workers-ai", ID: "@cf/meta/llama-4-scout-17b-16e-instruct"}
 	doc.Task = RoleRef{Provider: "opencode-go", ID: "deepseek-v4.1-flash"}
 	got := RequiredSecretNames(doc)
 	want := []string{SecretNameFor("opencode-go")}
@@ -210,23 +210,20 @@ func TestWorkersAIIsKeyless(t *testing.T) {
 	if !ok {
 		t.Fatal("LookupBuiltin(\"workers-ai\") = false, want true")
 	}
-	var model *Model
-	for index := range provider.Models {
-		if provider.Models[index].ID == "@cf/zai-org/glm-5.3-flash" {
-			model = &provider.Models[index]
-			break
-		}
-	}
-	if model == nil {
-		t.Fatal("workers-ai does not list @cf/zai-org/glm-5.3-flash")
+	// pi's Workers AI catalog moves with Cloudflare's releases, so the test
+	// names the shape of the mapping, not the models of the day.
+	if len(provider.Models) == 0 {
+		t.Fatal("workers-ai lists no models")
 	}
 	hasImage := false
-	for _, input := range model.Input {
-		if input == "image" {
-			hasImage = true
+	for _, model := range provider.Models {
+		for _, input := range model.Input {
+			if input == "image" {
+				hasImage = true
+			}
 		}
 	}
 	if !hasImage {
-		t.Fatalf("glm-5.3-flash input = %#v, want it to include \"image\"", model.Input)
+		t.Fatal("workers-ai lists no model that takes image input")
 	}
 }
