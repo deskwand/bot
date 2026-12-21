@@ -266,6 +266,15 @@ function channelErrorCode(error: unknown): string {
   return "network_error";
 }
 
+/**
+ * iLink answers `sendmessage` with `-2` once the user's session window is
+ * closed (about a day without an inbound message). Only a new inbound message
+ * replaces the context token, so retrying the same token cannot succeed.
+ */
+function isWeChatContextClosed(error: unknown): boolean {
+  return error instanceof ILinkError && error.code === -2;
+}
+
 /** Drop buttons and turn each one into an instruction the owner can type. */
 function forWechat(msg: OutboundMessage, locale: Locale): OutboundMessage {
   const text = toWeChatText(msg.text);
@@ -392,6 +401,13 @@ export class ChannelDO extends Agent<Env> {
   private readonly memberOutboundFlush = new Map<string, Promise<void>>();
 
   private readonly memberOutboundAgain = new Set<string>();
+
+  /**
+   * Retry job waiting on another drain: remembered so the extra pass runs
+   * under that job's id and can re-arm a successor instead of letting the
+   * scheduler's idempotent lookup match the row that is still running it.
+   */
+  private readonly memberOutboundRetryJob = new Map<string, string>();
 
   /** One live poll step per connection, so a chain is never doubled. */
   private readonly activeMemberWeChatRuns = new Map<
@@ -862,6 +878,12 @@ export class ChannelDO extends Agent<Env> {
     this.db.exec("DELETE FROM members WHERE id = ?", channelId);
     if (connection !== null) {
       await this.ctx.storage.delete(`channel:error:${connection.connectionId}`);
+      await this.ctx.storage.delete(
+        this.memberClosedContextKey(
+          connection.connectionId,
+          connection.generation,
+        ),
+      );
     }
   }
 
@@ -915,6 +937,9 @@ export class ChannelDO extends Agent<Env> {
       this.memberWeChatBackoffMs.delete(ref.connectionId);
       await this.ctx.storage.delete(`poll:defer:${ref.connectionId}:${ref.generation}`);
       await this.ctx.storage.delete(`flush:defer:${ref.connectionId}:${ref.generation}`);
+      await this.ctx.storage.delete(
+        this.memberClosedContextKey(ref.connectionId, ref.generation),
+      );
       await this.ctx.storage.delete(`channel:error:${ref.connectionId}`);
       this.connections.update(ref.connectionId, { pollStatus: "polling" }, ref.generation);
       await this.scheduleMemberPoll(ref);
@@ -1820,6 +1845,12 @@ export class ChannelDO extends Agent<Env> {
           );
           if (!live()) return "accepted" as const;
           if (written) {
+            // A new inbound context reopens the window: forget the token hash
+            // that was waiting for exactly this refresh.
+            await this.ctx.storage.delete(
+              this.memberClosedContextKey(ref.connectionId, ref.generation),
+            );
+            if (!live()) return "accepted" as const;
             this.ctx.waitUntil(
               this.flushMemberOutbound(ref.connectionId, ref.generation).catch(
                 (error: unknown) => {
@@ -2057,10 +2088,15 @@ export class ChannelDO extends Agent<Env> {
     return queue;
   }
 
-  /** Single-flight per connection; A's drain never waits on B's. */
+  /**
+   * Single-flight per connection; A's drain never waits on B's. `runningId`
+   * names the scheduled retry job that called us, if any: a pass performed
+   * under a job's own id can re-arm its successor (see deferMemberFlush).
+   */
   private async flushMemberOutbound(
     connectionId: string,
     generation: number,
+    runningId?: string,
   ): Promise<void> {
     const key = `${connectionId}:${generation}`;
     const running = this.memberOutboundFlush.get(key);
@@ -2068,18 +2104,37 @@ export class ChannelDO extends Agent<Env> {
       // A row may be added while the running drain lists them: ask for one
       // more pass instead of leaving it for the next caller.
       this.memberOutboundAgain.add(key);
+      if (runningId !== undefined) {
+        this.memberOutboundRetryJob.set(key, runningId);
+      }
       await running;
       return;
     }
-    const flush = this.drainMemberOutbound(connectionId, generation).finally(
+    const jobId = runningId ?? this.memberOutboundRetryJob.get(key);
+    this.memberOutboundRetryJob.delete(key);
+    const flush = this.drainMemberOutbound(connectionId, generation, jobId).finally(
       () => {
         this.memberOutboundFlush.delete(key);
       },
     );
     this.memberOutboundFlush.set(key, flush);
-    await flush;
+    try {
+      await flush;
+    } catch (error) {
+      // A rejected drain never reached the "again" branch: drop the wake-up
+      // state so it cannot leak into the next flush.
+      this.memberOutboundAgain.delete(key);
+      this.memberOutboundRetryJob.delete(key);
+      throw error;
+    }
     if (this.memberOutboundAgain.delete(key)) {
-      await this.flushMemberOutbound(connectionId, generation);
+      const retryJobId = this.memberOutboundRetryJob.get(key);
+      this.memberOutboundRetryJob.delete(key);
+      await this.flushMemberOutbound(
+        connectionId,
+        generation,
+        retryJobId ?? runningId,
+      );
     }
   }
 
@@ -2090,6 +2145,7 @@ export class ChannelDO extends Agent<Env> {
   private async drainMemberOutbound(
     connectionId: string,
     generation: number,
+    runningId?: string,
   ): Promise<void> {
     const queue = this.memberQueue(connectionId, generation);
     const state = this.connections.read(connectionId);
@@ -2098,19 +2154,37 @@ export class ChannelDO extends Agent<Env> {
       state.status !== "active" ||
       state.generation !== generation
     ) {
-      await this.deferMemberFlush(queue, connectionId, generation, "connection inactive");
+      await this.deferMemberFlush(
+        queue,
+        connectionId,
+        generation,
+        "connection inactive",
+        runningId,
+      );
       return;
     }
     // No address yet: the rows wait for the member's first inbound message and
     // a bounded retry, so a reply never depends on the member speaking again.
     if (state.conversationId === "") {
-      await this.deferMemberFlush(queue, connectionId, generation, "no address");
+      await this.deferMemberFlush(
+        queue,
+        connectionId,
+        generation,
+        "no address",
+        runningId,
+      );
       return;
     }
 
     const actor = this.members.principal(state.memberId);
     if (actor === null) {
-      await this.deferMemberFlush(queue, connectionId, generation, "channel not active");
+      await this.deferMemberFlush(
+        queue,
+        connectionId,
+        generation,
+        "channel not active",
+        runningId,
+      );
       return;
     }
     const ref: ConnectionRef = {
@@ -2123,22 +2197,46 @@ export class ChannelDO extends Agent<Env> {
     try {
       route = await this.routeForMember(actor);
     } catch {
-      await this.deferMemberFlush(queue, connectionId, generation, "route unavailable");
+      await this.deferMemberFlush(
+        queue,
+        connectionId,
+        generation,
+        "route unavailable",
+        runningId,
+      );
       return;
     }
     if (route.channel !== "wechat") {
-      await this.deferMemberFlush(queue, connectionId, generation, "channel disabled");
+      await this.deferMemberFlush(
+        queue,
+        connectionId,
+        generation,
+        "channel disabled",
+        runningId,
+      );
       return;
     }
 
     const credentials = await this.loadMemberCredentials(connectionId, generation);
     if (credentials === null) {
-      await this.deferMemberFlush(queue, connectionId, generation, "credentials missing");
+      await this.deferMemberFlush(
+        queue,
+        connectionId,
+        generation,
+        "credentials missing",
+        runningId,
+      );
       return;
     }
     const context = await this.connections.readContext(connectionId, generation);
     if (context === null) {
-      await this.deferMemberFlush(queue, connectionId, generation, "context missing");
+      await this.deferMemberFlush(
+        queue,
+        connectionId,
+        generation,
+        "context missing",
+        runningId,
+      );
       return;
     }
 
@@ -2156,7 +2254,13 @@ export class ChannelDO extends Agent<Env> {
       }
       const current = this.connections.read(connectionId);
       if (current === null || current.conversationId === "") {
-        await this.deferMemberFlush(queue, connectionId, generation, "address vanished");
+        await this.deferMemberFlush(
+          queue,
+          connectionId,
+          generation,
+          "address vanished",
+          runningId,
+        );
         return;
       }
       if (row.conversationId !== current.conversationId) {
@@ -2186,7 +2290,13 @@ export class ChannelDO extends Agent<Env> {
           route.routeKey,
         ))
       ) {
-        await this.deferMemberFlush(queue, connectionId, generation, "admission changed");
+        await this.deferMemberFlush(
+          queue,
+          connectionId,
+          generation,
+          "admission changed",
+          runningId,
+        );
         return;
       }
       try {
@@ -2201,19 +2311,43 @@ export class ChannelDO extends Agent<Env> {
         // Order matters: later messages wait behind this one, and this failure
         // ends only this connection's drain.
         const code = channelErrorCode(error);
-        queue.markError(row.id, code);
         emitChannelEvent(this.env, {
           channel: "wechat",
           event: "send_error",
           errorCode: code,
         });
         console.error(`channel: member send failed: ${describeChannelError(error)}`);
-        await this.deferMemberFlush(queue, connectionId, generation, "send failed");
+        if (isWeChatContextClosed(error)) {
+          // The user's session window is closed: only a new inbound message
+          // can replace the context token. Keep the row in order and wait for
+          // that refresh without spending its budget on a retry that cannot
+          // succeed. A *different* token that also gets -2 is a real refusal
+          // and still counts, so a permanently rejected row cannot wedge the
+          // queue forever.
+          const tokenHash = await sha256Hex(context);
+          const key = this.memberClosedContextKey(connectionId, generation);
+          if ((await this.ctx.storage.get<string>(key)) === tokenHash) {
+            // `session_expired` is already in the event allowlist, so a row
+            // that eventually exhausts its budget emits an actionable code.
+            queue.markWaiting(row.id, "session_expired");
+            return;
+          }
+          await this.ctx.storage.put(key, tokenHash);
+        }
+        queue.markError(row.id, code);
+        await this.deferMemberFlush(
+          queue,
+          connectionId,
+          generation,
+          "send failed",
+          runningId,
+        );
         return;
       }
     }
     // Nothing is left waiting: a future failure starts from a fresh budget.
     await this.ctx.storage.delete(this.memberFlushKey(connectionId, generation));
+    await this.ctx.storage.delete(this.memberClosedContextKey(connectionId, generation));
     await this.ctx.storage.delete(`channel:error:${connectionId}`);
   }
 
@@ -2225,11 +2359,21 @@ export class ChannelDO extends Agent<Env> {
     return `flush:defer:${connectionId}:${generation}`;
   }
 
+  /**
+   * Hash of the context token iLink refused with -2. The row waits for an
+   * inbound refresh while this token stays current; a fresh token that also
+   * fails -2 spends the row's normal budget.
+   */
+  private memberClosedContextKey(connectionId: string, generation: number): string {
+    return `flush:closed-context:${connectionId}:${generation}`;
+  }
+
   private async deferMemberFlush(
     queue: OutboundQueue,
     connectionId: string,
     generation: number,
     reason: string,
+    runningId?: string,
   ): Promise<void> {
     if (queue.listCurrent().length === 0) return;
     const key = this.memberFlushKey(connectionId, generation);
@@ -2244,31 +2388,47 @@ export class ChannelDO extends Agent<Env> {
       return;
     }
     await this.ctx.storage.put(key, attempts);
+    // The scheduler's idempotent lookup includes the row that is currently
+    // running, so a retry that defers from inside itself would dedupe onto
+    // that row and leave no successor. Exclude our own id and insert a fresh
+    // row instead; any other pending retry for this connection still wins.
+    const pending = (await this.listSchedules()).some((job) => {
+      if (job.callback !== "retryMemberFlush") return false;
+      if (runningId !== undefined && job.id === runningId) return false;
+      const ref = connectionPayload(job.payload);
+      return ref?.connectionId === connectionId && ref.generation === generation;
+    });
+    if (pending) return;
     await this.schedule(
       Math.max(3, Math.min(3 * 2 ** (attempts - 1), 30)),
       "retryMemberFlush",
       { connectionId, generation },
-      { idempotent: true },
+      { idempotent: false },
     ).catch(() => {
       console.error("channel: member flush retry could not be scheduled");
     });
   }
 
   /** The deferred drain: same rules as the inline flush, without an inbound. */
-  async retryMemberFlush(payload: {
-    connectionId: string;
-    generation: number;
-  }): Promise<void> {
+  async retryMemberFlush(
+    payload: { connectionId: string; generation: number },
+    schedule?: Schedule<unknown>,
+  ): Promise<void> {
     if (this.lease.current() !== null) {
       await this.deferMemberFlush(
         this.memberQueue(payload.connectionId, payload.generation),
         payload.connectionId,
         payload.generation,
         "maintenance",
+        schedule?.id,
       );
       return;
     }
-    await this.flushMemberOutbound(payload.connectionId, payload.generation);
+    await this.flushMemberOutbound(
+      payload.connectionId,
+      payload.generation,
+      schedule?.id,
+    );
   }
 
   private registerInboundFiles(event: MessageEvent, memberId: string): void {

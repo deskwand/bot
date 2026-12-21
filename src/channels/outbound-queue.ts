@@ -203,6 +203,22 @@ export class OutboundQueue {
     );
   }
 
+  /**
+   * Records why a row is waiting without spending its delivery budget.
+   * A closed WeChat context window is reopened by an inbound message, not by
+   * retrying the same token.
+   */
+  markWaiting(id: number, errorCode: string): void {
+    this.sql.exec(
+      `UPDATE outbound_queue
+       SET last_error = ?
+       WHERE id = ? AND connection_id = ?`,
+      errorCode,
+      id,
+      this.scope.connectionId,
+    );
+  }
+
   remove(id: number): void {
     this.sql.exec(
       `DELETE FROM outbound_queue WHERE id = ? AND connection_id = ?`,

@@ -39,6 +39,24 @@ describe("OutboundQueue", () => {
     expect(rows[1]).toMatchObject({ attempts: 0, lastError: null });
   });
 
+  it("records a waiting error without spending the attempt budget", async () => {
+    const rows = await withQueue((queue) => {
+      const { id } = queue.enqueue({
+        conversationId: "wx",
+        text: "a",
+        buttons: null,
+      });
+      queue.markError(id, "api_error");
+      queue.markWaiting(id, "context_expired");
+      return queue.list();
+    });
+
+    expect(rows[0]).toMatchObject({
+      attempts: 1,
+      lastError: "context_expired",
+    });
+  });
+
   it("removes a delivered row", async () => {
     const remaining = await withQueue((queue) => {
       const { id } = queue.enqueue({
